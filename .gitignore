@@ -4,3 +4,14 @@
 
 # Env files are local only and never committed
 .env*
+
+# Dependencies and build output
+/node_modules
+/.next/
+/coverage
+*.tsbuildinfo
+next-env.d.ts
+.vercel
+npm-debug.log*
+
+desktop.ini
