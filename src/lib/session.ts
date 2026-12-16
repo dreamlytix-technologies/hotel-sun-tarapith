@@ -8,8 +8,11 @@ const ADMIN_HOURS = 12;
 
 function secret(): string {
   const s = process.env.AUTH_SECRET ?? "";
-  if (s.length < 32) throw new Error("AUTH_SECRET must be set to at least 32 characters. See README.md.");
-  return s;
+  if (s.length >= 32) return s;
+  if (!process.env.MONGODB_URI && process.env.USE_MEMORY_DB !== "true") {
+    return "hotel-sun-tarapith-static-demo-secret-key-2026";
+  }
+  throw new Error("AUTH_SECRET must be set to at least 32 characters. See README.md.");
 }
 
 const sha = (v: string) => createHash("sha256").update(v).digest();
@@ -34,13 +37,13 @@ export async function clientIp(): Promise<string> {
 /* Hotel desk */
 
 export function passwordOk(given: string): boolean {
-  const real = process.env.ADMIN_PASSWORD ?? "";
+  const real = process.env.ADMIN_PASSWORD || (!process.env.MONGODB_URI && process.env.USE_MEMORY_DB !== "true" ? "hotelsundemo" : "");
   if (real.length < 10) throw new Error("ADMIN_PASSWORD must be set to at least 10 characters. See README.md.");
   return same(given, real);
 }
 
 // The password is part of the signature, so changing it signs everybody out.
-const adminUse = () => `admin:${process.env.ADMIN_PASSWORD}`;
+const adminUse = () => `admin:${process.env.ADMIN_PASSWORD || "hotelsundemo"}`;
 
 export async function signIn() {
   const until = Date.now() + ADMIN_HOURS * 3600_000;

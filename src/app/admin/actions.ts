@@ -2,9 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { allow, BookingError, createBooking, setStatus } from "@/lib/booking";
-import { connectDB } from "@/lib/db";
-import { Rooms, STATUSES, type Status } from "@/lib/models";
+import { allow, BookingError, createBooking, setStatus, updateRoomDetails } from "@/lib/booking";
+import { STATUSES, type Status } from "@/lib/models";
 import { clientIp, passwordOk, requireAdmin, signIn, signOut } from "@/lib/session";
 
 export interface AdminState { error?: string; ok?: string; values?: Record<string, string> }
@@ -60,9 +59,8 @@ export async function roomAction(_: AdminState, f: FormData): Promise<AdminState
   if (!name || name.length > 60) return { error: "Enter a room name of up to 60 characters." };
   if (!Number.isInteger(rate) || rate < 1 || rate > 200000) return { error: "Enter the rate in whole rupees." };
   if (!Number.isInteger(total) || total < 0 || total > 500) return { error: "Enter how many of these rooms the hotel has." };
-  await connectDB();
-  const r = await Rooms.updateOne({ slug: text(f, "slug") }, { name, summary, features, rate, total, active: f.get("active") === "on" });
-  if (!r.matchedCount) return { error: "That room no longer exists." };
+  const ok = await updateRoomDetails(text(f, "slug"), { name, summary, features, rate, total, active: f.get("active") === "on" });
+  if (!ok) return { error: "That room no longer exists." };
   revalidatePath("/", "layout");
   return { ok: "Saved. New bookings use these details; existing bookings keep their price." };
 }

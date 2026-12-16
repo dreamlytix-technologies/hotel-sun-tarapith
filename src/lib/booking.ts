@@ -1,7 +1,8 @@
 import "server-only";
 import { randomInt } from "node:crypto";
 import mongoose, { type ClientSession } from "mongoose";
-import { connectDB } from "./db.ts";
+import { connectDB, isDemoMode } from "./db.ts";
+import { demoAllow, demoListBookings, demoSetStatus, demoStore, demoUpdateRoom, makeDemoRef } from "./demo_store.ts";
 import { Bookings, Hits, Nights, Rooms, type Booking, type Room, type Status } from "./models.ts";
 import { addDays, eachNight, isDate, istDate, nightsBetween } from "./dates.ts";
 import { site } from "./site.ts";
@@ -48,17 +49,32 @@ export function cleanPhone(v: string): string | null {
 }
 
 export async function listRooms(all = false): Promise<Room[]> {
+  if (isDemoMode()) {
+    return demoStore().rooms.filter((r) => all || r.active).sort((a, b) => a.order - b.order);
+  }
   await connectDB();
   return Rooms.find(all ? {} : { active: true }, { _id: 0, __v: 0 }).sort({ order: 1 }).lean<Room[]>();
 }
 
 export async function getRoom(slug: string): Promise<Room | null> {
+  if (isDemoMode()) {
+    return demoStore().rooms.find((r) => r.slug === slug && r.active) ?? null;
+  }
   await connectDB();
   return Rooms.findOne({ slug, active: true }, { _id: 0, __v: 0 }).lean<Room>();
 }
 
 /** Booked counts for each room type and date. */
 export async function bookedCounts(slugs: string[], dates: string[]): Promise<Map<string, number>> {
+  if (isDemoMode()) {
+    const m = new Map<string, number>();
+    const nights = demoStore().nights;
+    for (const s of slugs) for (const d of dates) {
+      const id = nightId(s, d);
+      if (nights.has(id)) m.set(id, nights.get(id)!);
+    }
+    return m;
+  }
   await connectDB();
   const ids = slugs.flatMap((s) => dates.map((d) => nightId(s, d)));
   const docs = await Nights.find({ _id: { $in: ids } }).lean();
@@ -106,6 +122,40 @@ function clean(input: BookingInput) {
 
 export async function createBooking(input: BookingInput, source: Booking["source"] = "online"): Promise<Booking> {
   const guest = clean(input);
+  if (isDemoMode()) {
+    const s = demoStore();
+    if (source === "online") {
+      const open = s.bookings.filter((b) => b.phone === guest.phone && b.status === "confirmed" && b.checkOut > istDate()).length;
+      if (open >= 3) {
+        throw new BookingError("This number already has 3 upcoming bookings. Cancel one first, or contact the hotel.", "phone");
+      }
+    }
+    const room = s.rooms.find((r) => r.slug === input.roomSlug && r.active);
+    if (!room) throw new BookingError("That room is not available.");
+    if (input.guests > room.sleeps * input.rooms) {
+      throw new BookingError(`${room.name} sleeps ${room.sleeps}. For ${input.guests} guests, book ${Math.ceil(input.guests / room.sleeps)} rooms.`, "rooms");
+    }
+    const dates = eachNight(input.checkIn, input.checkOut);
+    for (const d of dates) {
+      if ((s.nights.get(nightId(room.slug, d)) ?? 0) > room.total - input.rooms) {
+        throw new BookingError("Those rooms were just taken. Choose another room or different dates.", "soldout");
+      }
+    }
+    for (const d of dates) {
+      const id = nightId(room.slug, d);
+      s.nights.set(id, (s.nights.get(id) ?? 0) + input.rooms);
+    }
+    const doc: Booking = {
+      ref: makeDemoRef(),
+      roomSlug: room.slug, roomName: room.name,
+      checkIn: input.checkIn, checkOut: input.checkOut, nights: dates.length,
+      rooms: input.rooms, guests: input.guests, ...guest,
+      rate: room.rate, total: room.rate * input.rooms * dates.length,
+      status: "confirmed", source, createdAt: new Date(),
+    };
+    s.bookings.push(doc);
+    return { ...doc };
+  }
   await connectDB();
 
   if (source === "online") {
@@ -168,6 +218,10 @@ function plain(b: Booking): Booking {
 }
 
 export async function getBooking(ref: string): Promise<Booking | null> {
+  if (isDemoMode()) {
+    const b = demoStore().bookings.find((x) => x.ref === ref);
+    return b ? { ...b } : null;
+  }
   await connectDB();
   const b = await Bookings.findOne({ ref }).lean<Booking>();
   return b && plain(b);
@@ -188,6 +242,11 @@ async function release(b: Booking, session: ClientSession) {
 }
 
 export async function setStatus(ref: string, to: Status): Promise<Booking> {
+  if (isDemoMode()) {
+    const b = demoSetStatus(ref, to, NEXT);
+    if (!b) throw new BookingError("This booking has already been changed. Reload the page to see its current status.");
+    return b;
+  }
   await connectDB();
   const from = (Object.keys(NEXT) as Status[]).filter((s) => NEXT[s].includes(to));
   return mongoose.connection.transaction(async (session) => {
@@ -203,6 +262,7 @@ export async function setStatus(ref: string, to: Status): Promise<Booking> {
 export const guestCanCancel = (b: Booking) => b.status === "confirmed" && istDate() < b.checkIn;
 
 export async function listBookings(q: { text?: string; view?: string }): Promise<Booking[]> {
+  if (isDemoMode()) return demoListBookings(q);
   await connectDB();
   const today = istDate();
   const filter: Record<string, unknown> = {};
@@ -223,6 +283,7 @@ export async function listBookings(q: { text?: string; view?: string }): Promise
 
 /** Count an attempt; false once `limit` is passed inside the window. */
 export async function allow(key: string, limit: number, seconds: number): Promise<boolean> {
+  if (isDemoMode()) return demoAllow(key, limit, seconds);
   await connectDB();
   const slot = Math.floor(Date.now() / 1000 / seconds);
   const _id = `${key}|${slot}`;
@@ -230,4 +291,11 @@ export async function allow(key: string, limit: number, seconds: number): Promis
   const run = () => Hits.findOneAndUpdate({ _id }, update, { upsert: true, returnDocument: "after" }).lean();
   const hit = await run().catch(run);
   return (hit?.n ?? 1) <= limit;
+}
+
+export async function updateRoomDetails(slug: string, patch: Partial<Room>): Promise<boolean> {
+  if (isDemoMode()) return demoUpdateRoom(slug, patch);
+  await connectDB();
+  const r = await Rooms.updateOne({ slug }, patch);
+  return r.matchedCount > 0;
 }
