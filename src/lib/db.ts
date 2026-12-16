@@ -9,6 +9,8 @@ import { sampleRooms } from "./seed.ts";
  */
 const g = globalThis as unknown as { __hotelSunDb?: Promise<void> };
 
+export const isDemoMode = () => !process.env.MONGODB_URI && process.env.USE_MEMORY_DB !== "true";
+
 async function uri(): Promise<string> {
   if (process.env.MONGODB_URI) return process.env.MONGODB_URI;
   if (process.env.USE_MEMORY_DB === "true" && !process.env.VERCEL) {
